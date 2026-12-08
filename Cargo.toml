@@ -1,0 +1,30 @@
+[package]
+name = "telegram-anti-revoke"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "anti_revoke"
+crate-type = ["cdylib"]
+
+[[bin]]
+name = "Anti-Revoke-Launcher"
+path = "src/main.rs"
+
+[dependencies]
+sha2 = "0.10.9"
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+panic = "abort"

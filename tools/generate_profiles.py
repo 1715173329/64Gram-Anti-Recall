@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""Generate a Rust profile table from official 64Gram x64 PE files."""
+
+import argparse
+import hashlib
+import re
+import struct
+import subprocess
+from pathlib import Path
+
+REFERENCE_SHA = "4b89e7aa26646192291564c563a644ff8556d1a50916056f455f0bea0b6f555d"
+
+# Each RVA identifies a previously reviewed function in the reference only.
+FUNCTIONS = {
+    "fire_deleted": 0x738460,
+    "notify_item": 0x1AD3660,
+    "bottom_info": 0x218F2D0,
+    "drop_item": 0x2484F90,
+    "original_text": 0x24CE6F0,
+    "append_string": 0x6EAA540,
+    "append_utf16": 0x6EAA610,
+    "channel_delete": 0x1AD7140,
+    "ordinary_delete": 0x1AD75E0,
+    "message_constructor": 0x2306DB0,
+    "message_changed": 0x231D400,
+    "message_resize": 0x23275B0,
+    "layout_date": 0x2190B80,
+    "apply_ttl": 0x24C3AF0,
+    "refresh_bottom_info": 0x21932C0,
+}
+
+# Reference call sites, their enclosing functions, and their callees.
+HOOKS = (
+    (0x1AD74E9, "channel_delete", "fire_deleted", 0),
+    (0x1AD7754, "ordinary_delete", "fire_deleted", 0),
+    (0x2306F19, "message_constructor", "bottom_info", 1),
+    (0x231D430, "message_changed", "bottom_info", 1),
+    (0x23276A5, "message_resize", "bottom_info", 1),
+    (0x2191DB9, "layout_date", "append_string", 2),
+)
+
+NATIVE_FUNCTIONS = (
+    "fire_deleted",
+    "notify_item",
+    "bottom_info",
+    "drop_item",
+    "original_text",
+    "append_string",
+    "append_utf16",
+)
+
+BRANCH = re.compile(r"^(?:call|j[a-z]+)\s+(0x[0-9a-f]+)(?:\s|$)")
+INSTRUCTION = re.compile(r"^\s*([0-9a-f]+):\s+((?:[0-9a-f]{2} )+)[ \t]*(.*)$")
+
+
+class Image:
+    def __init__(self, path):
+        self.path = path
+        self.data = path.read_bytes()
+        self.sha = hashlib.sha256(self.data).hexdigest()
+
+        pe, = self.read("<I", 0x3C)
+        if self.data[:2] != b"MZ" or self.data[pe:pe + 4] != b"PE\0\0":
+            raise ValueError("expected a PE image")
+
+        machine, sections, self.timestamp = self.read("<HHI", pe + 4)
+        optional = pe + 24
+        optional_size, = self.read("<H", pe + 20)
+        if machine != 0x8664 or self.read("<H", optional)[0] != 0x20B:
+            raise ValueError("expected a Windows x64 PE32+ image")
+
+        self.entry, = self.read("<I", optional + 16)
+        self.image_base, = self.read("<Q", optional + 24)
+        self.image_size, = self.read("<I", optional + 56)
+
+        self.sections = {}
+        for index in range(sections):
+            header = optional + optional_size + 40 * index
+            name = self.data[header:header + 8].rstrip(b"\0")
+            virtual_size, rva, raw_size, offset = self.read("<IIII", header + 8)
+            size = min(virtual_size, raw_size)
+            if size and offset + size > len(self.data):
+                raise ValueError("truncated PE section")
+            self.sections[name] = (rva, offset, size)
+
+        self.text_rva, text_offset, text_size = self.sections[b".text"]
+        self.text = self.data[text_offset:text_offset + text_size]
+        if not self.text_rva <= self.entry < self.text_rva + len(self.text):
+            raise ValueError("PE entry point is outside .text")
+
+        exception_rva, exception_size = self.read("<II", optional + 112 + 3 * 8)
+        table = self.at(exception_rva, exception_size)
+        self.functions = {start: end for start, end, _ in struct.iter_unpack("<III", table)}
+
+    def read(self, format_string, offset):
+        return struct.unpack_from(format_string, self.data, offset)
+
+    def at(self, address, size):
+        for rva, offset, length in self.sections.values():
+            if rva <= address and address + size <= rva + length:
+                return self.data[offset + address - rva:offset + address - rva + size]
+        raise ValueError(f"RVA {address:#x} has no file data")
+
+    def function_bytes(self, address):
+        return self.at(address, self.functions[address] - address)
+
+
+def reference_pattern(image, address, objdump):
+    # Mask only address displacements. Registers, member offsets, immediates and
+    # internal branch distances stay pinned, including the layout call's r13.
+    code = image.function_bytes(address)
+    start = image.image_base + address
+    stop = start + len(code)
+    disassembly = subprocess.check_output(
+        [
+            objdump,
+            "-d",
+            "-Mintel",
+            "--insn-width=16",
+            f"--start-address={start:#x}",
+            f"--stop-address={stop:#x}",
+            str(image.path),
+        ],
+        text=True,
+    )
+
+    masked = []
+    checked_size = 0
+    for line in disassembly.splitlines():
+        instruction = INSTRUCTION.match(line)
+        if instruction is None:
+            continue
+
+        pc = int(instruction[1], 16)
+        offset = pc - start
+        raw = bytes.fromhex(instruction[2])
+        if offset != checked_size or code[offset:offset + len(raw)] != raw:
+            raise ValueError(f"could not decode the full function at {address:#x}")
+        checked_size += len(raw)
+
+        asm = instruction[3].strip()
+        branch = BRANCH.match(asm)
+        if branch and not start <= int(branch[1], 16) < stop and (
+            raw[:1] in (b"\xe8", b"\xe9") or raw[:1] == b"\x0f" and len(raw) == 6
+        ):
+            masked.append(offset + len(raw) - 4)
+        elif "[rip" in asm and "#" in asm:
+            target = int(asm.split("#", 1)[1].split()[0], 16)
+            displacement = struct.pack("<i", target - (pc + len(raw)))
+            locations = [i for i in range(len(raw) - 3) if raw[i:i + 4] == displacement]
+            if len(locations) != 1:
+                raise ValueError(f"ambiguous RIP displacement at {pc:#x}")
+            masked.append(offset + locations[0])
+
+    if checked_size != len(code):
+        raise ValueError(f"could not decode the full function at {address:#x}")
+
+    fixed = []
+    cursor = 0
+    for offset in masked:
+        if cursor < offset:
+            fixed.append((cursor, code[cursor:offset]))
+        cursor = offset + 4
+    if cursor < len(code):
+        fixed.append((cursor, code[cursor:]))
+
+    return len(code), fixed
+
+
+def resolve(image, name, pattern):
+    size, fixed = pattern
+    anchor_offset, anchor = max(fixed, key=lambda part: len(part[1]))
+    hits = []
+    position = image.text.find(anchor)
+
+    while position >= 0:
+        start = position - anchor_offset
+        address = start + image.text_rva
+        end = image.functions.get(address)
+        if start >= 0 and end == address + size and all(
+            image.text[start + offset:start + offset + len(chunk)] == chunk
+            for offset, chunk in fixed
+        ):
+            hits.append(address)
+        position = image.text.find(anchor, position + 1)
+
+    if name == "fire_deleted":
+        return hits
+    if len(hits) != 1:
+        raise ValueError(f"{name}: expected one function match, found {len(hits)}")
+    return hits[0]
+
+
+def call_target(image, site):
+    original = image.at(site, 5)
+    if original[0] != 0xE8:
+        raise ValueError(f"expected a direct call at {site:#x}")
+    return site + 5 + struct.unpack_from("<i", original, 1)[0]
+
+
+def rust_bytes(data):
+    return "[" + ", ".join(f"{byte:#04x}" for byte in data) + "]"
+
+
+def profile(image, patterns):
+    resolved = {}
+    errors = []
+    for name, pattern in patterns.items():
+        try:
+            resolved[name] = resolve(image, name, pattern)
+        except ValueError as error:
+            errors.append(str(error))
+    if errors:
+        raise ValueError("\n  ".join(errors))
+
+    fire_targets = {
+        call_target(image, resolved[caller] + site - FUNCTIONS[caller])
+        for site, caller, callee, _ in HOOKS
+        if callee == "fire_deleted"
+    }
+    if len(fire_targets) != 1 or not fire_targets.issubset(resolved["fire_deleted"]):
+        raise ValueError("the two deletion calls must target the same matching notification function")
+    resolved["fire_deleted"], = fire_targets
+
+    data_accessor = call_target(image, resolved["bottom_info"] + 0x34)
+    if image.at(data_accessor, 11) != bytes.fromhex("488b4140488902488bc2c3"):
+        raise ValueError("bottom_info: unsupported HistoryItem accessor")
+
+    hooks = []
+    for reference_site, caller, callee, slot in HOOKS:
+        site = resolved[caller] + reference_site - FUNCTIONS[caller]
+        original = image.at(site, 5)
+        if call_target(image, site) != resolved[callee]:
+            raise ValueError(f"{caller}: patch call does not target {callee}")
+        hooks.append((site, original, slot))
+
+    destructor = resolved["drop_item"]
+    prologue = image.at(destructor, 5)
+    if prologue != b"\x48\x89\x5c\x24\x08":
+        raise ValueError("drop_item: unsupported prologue")
+    hooks.append((destructor, prologue, 3))
+
+    return "\n".join([
+        "    Profile {",
+        f'        sha256: "{image.sha}",',
+        f"        timestamp: {image.timestamp:#x},",
+        f"        image_size: {image.image_size:#x},",
+        f"        entry_byte: {image.at(image.entry, 1)[0]:#04x},",
+        *(f"        {name}: {resolved[name]:#x}," for name in NATIVE_FUNCTIONS),
+        "        hooks: [",
+        *(f"            ({site:#x}, {rust_bytes(code)}, {slot})," for site, code, slot in hooks),
+        "        ],",
+        "    },",
+    ])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--objdump", default="x86_64-w64-mingw32-objdump")
+    parser.add_argument("reference", type=Path, help="official v1.2.15 Windows x64 portable EXE")
+    parser.add_argument("candidates", nargs="*", type=Path, help="additional official Windows x64 EXEs")
+    args = parser.parse_args()
+
+    try:
+        reference = Image(args.reference)
+        if reference.sha != REFERENCE_SHA:
+            raise ValueError("reference EXE does not match the official v1.2.15 hash")
+
+        patterns = {
+            name: reference_pattern(reference, address, args.objdump)
+            for name, address in FUNCTIONS.items()
+        }
+        entries = [profile(reference, patterns)]
+        hashes = {reference.sha}
+
+        for path in args.candidates:
+            try:
+                image = Image(path)
+                if image.sha not in hashes:
+                    entries.append(profile(image, patterns))
+                    hashes.add(image.sha)
+            except (KeyError, ValueError, struct.error) as error:
+                raise ValueError(f"{path}: {error}") from error
+    except (OSError, KeyError, ValueError, struct.error, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"{error}\n")
+
+    print("// Generated by tools/generate_profiles.py.\n&[")
+    print("\n".join(entries))
+    print("]")
+
+
+if __name__ == "__main__":
+    main()
