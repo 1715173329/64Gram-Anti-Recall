@@ -25,11 +25,11 @@ The supported `64Gram.exe` has the following SHA-256.
 
 Retained messages are available during the current session. The plugin
 handles deletion updates for ordinary chats and channels, chat auto-delete
-for loaded text and supported media, and media with a finite self-destruct
-timer. Supported media includes photos, videos, voice messages, and files.
+for loaded text and supported media, and expiration of timed and view-once
+media. Supported media includes photos, videos, voice messages, and files.
 Opening or playing the original depends on whether 64Gram has the media
-data or can still fetch it. View-once and temporary messages follow the
-client's usual deletion behavior.
+data or can still fetch it. Temporary messages follow the client's usual
+deletion behavior.
 
 Deletion updates identify the message IDs without identifying who deleted
 them, so administrator deletions and deletions from another device may also

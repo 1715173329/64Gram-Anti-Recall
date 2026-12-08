@@ -156,7 +156,7 @@ unsafe fn install(base: *mut u8) -> bool {
         emit_jump(
             thunks.add(5 * SLOT_SIZE),
             &[],
-            expire_timed_media as *const () as usize,
+            expire_media as *const () as usize,
         );
 
         let original_drop = thunks.add(6 * SLOT_SIZE);
@@ -277,7 +277,12 @@ unsafe extern "system" fn filter_deleted_items(event: *mut u8, items: *mut Items
     }
 }
 
-unsafe fn retain_message(base: usize, profile: &Profile, item: *mut u8, timed_only: bool) -> bool {
+unsafe fn retain_message(
+    base: usize,
+    profile: &Profile,
+    item: *mut u8,
+    expiring_media_only: bool,
+) -> bool {
     unsafe {
         let flags = item.add(FLAGS).cast::<u64>().read();
         if flags & HISTORY_ENTRY == 0 || flags & EXCLUDED_FLAGS != 0 {
@@ -294,11 +299,11 @@ unsafe fn retain_message(base: usize, profile: &Profile, item: *mut u8, timed_on
         }
 
         let media = item.add(MEDIA).cast::<*mut u8>().read();
-        let mut timed_media = false;
-        if media.is_null() {
+        let media_ttl = if media.is_null() {
             if (*text).len == 0 {
                 return false;
             }
+            0
         } else {
             let vtable = media.cast::<usize>().read();
             if vtable != base + profile.media_photo_vtable
@@ -307,13 +312,13 @@ unsafe fn retain_message(base: usize, profile: &Profile, item: *mut u8, timed_on
                 return false;
             }
             let ttl = media.add(MEDIA_TTL).cast::<i64>().read();
-            if !(0..VIEW_ONCE_TTL).contains(&ttl) {
+            if !(0..=VIEW_ONCE_TTL).contains(&ttl) {
                 return false;
             }
-            timed_media = ttl != 0;
-        }
+            ttl
+        };
 
-        if timed_only && !timed_media {
+        if expiring_media_only && media_ttl == 0 {
             return false;
         }
 
@@ -322,7 +327,8 @@ unsafe fn retain_message(base: usize, profile: &Profile, item: *mut u8, timed_on
                 transmute(base + profile.apply_ttl);
             apply_ttl(item, 0);
         }
-        if timed_media {
+        // View-once media tracks consumption without a countdown.
+        if (1..VIEW_ONCE_TTL).contains(&media_ttl) {
             stop_media_timer(base, profile, item);
         }
 
@@ -351,7 +357,7 @@ unsafe extern "system" fn expire_chat_message(session: *mut u8, item: *mut u8) {
     }
 }
 
-unsafe extern "system" fn expire_timed_media(item: *mut u8) {
+unsafe extern "system" fn expire_media(item: *mut u8) {
     unsafe {
         let &(base, profile) = ACTIVE.get().unwrap();
         if retain_message(base, profile, item, true) {
