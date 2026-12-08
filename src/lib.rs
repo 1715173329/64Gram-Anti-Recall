@@ -29,13 +29,15 @@ const ELEMENT_ITEM: usize = 0x40;
 // Bit 15 is unused in this build's BottomInfo::Data::Flag.
 const DELETED: u16 = 0x8000;
 
-const SESSION_DELETE_EVENT_FIELD: usize = 0x258;
+const HISTORY_OWNER: usize = 0x10;
+const ITEM_HISTORY: usize = 0x10;
 
 const FLAGS: usize = 0x28;
 const MEDIA: usize = 0x60;
 const MEDIA_TTL: usize = 0x20;
 const TEXT: usize = 0x30;
 const TTL: usize = 0xdc;
+const VIEW_ONCE_TTL: i64 = 0x7fff_ffff;
 
 const EPHEMERAL: u64 = 1 << 63;
 const FAKE_HISTORY_ITEM: u64 = 1 << 31;
@@ -46,6 +48,7 @@ const OUTGOING: u64 = 1 << 11;
 const EXCLUDED_FLAGS: u64 = OUTGOING | LOCAL | FAKE_HISTORY_ITEM | EPHEMERAL;
 
 static ACTIVE: OnceLock<(usize, &Profile)> = OnceLock::new();
+static ORIGINAL_CLEAR_MEDIA: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_DROP: AtomicUsize = AtomicUsize::new(0);
 static RETAINED: OnceLock<Mutex<HashSet<usize>>> = OnceLock::new();
 
@@ -145,13 +148,27 @@ unsafe fn install(base: *mut u8) -> bool {
             &[],
             forget_item as *const () as usize,
         );
-        let original_drop = thunks.add(4 * SLOT_SIZE);
-        let (_, prologue, _) = hooks[6];
         emit_jump(
-            original_drop,
-            &prologue,
-            base.add(profile.drop_item + prologue.len()) as usize,
+            thunks.add(4 * SLOT_SIZE),
+            &[],
+            expire_chat_message as *const () as usize,
         );
+        emit_jump(
+            thunks.add(5 * SLOT_SIZE),
+            &[],
+            expire_timed_media as *const () as usize,
+        );
+
+        let original_drop = thunks.add(6 * SLOT_SIZE);
+        let original_clear_media = thunks.add(7 * SLOT_SIZE);
+        for (rva, bytes, slot) in hooks {
+            let trampoline = match slot {
+                3 => original_drop,
+                5 => original_clear_media,
+                _ => continue,
+            };
+            emit_jump(trampoline, &bytes, base.add(rva + bytes.len()) as usize);
+        }
 
         let mut ignored = 0;
         let process = GetCurrentProcess();
@@ -163,8 +180,8 @@ unsafe fn install(base: *mut u8) -> bool {
         }
 
         // Change protection on every site before writing. Restore in reverse
-        // order because the two deletion calls share a page.
-        let mut protections = [0; 7];
+        // order because several calls share a page.
+        let mut protections = [0; 10];
         let mut writable = 0;
         for ((rva, bytes, _), old) in hooks.iter().zip(&mut protections) {
             if VirtualProtect(
@@ -182,13 +199,14 @@ unsafe fn install(base: *mut u8) -> bool {
         let mut installed = false;
         if writable == hooks.len() {
             ACTIVE.set((base as usize, profile)).ok().unwrap();
+            ORIGINAL_CLEAR_MEDIA.store(original_clear_media as usize, Ordering::Release);
             ORIGINAL_DROP.store(original_drop as usize, Ordering::Release);
             for (rva, original, slot) in hooks {
                 let instruction = base.add(rva);
                 let target = thunks.add(slot * SLOT_SIZE);
                 let displacement =
                     (target as isize - instruction.add(original.len()) as isize) as i32;
-                instruction.write(if rva == profile.drop_item { 0xe9 } else { 0xe8 });
+                instruction.write(if matches!(slot, 3 | 5) { 0xe9 } else { 0xe8 });
                 instruction
                     .add(1)
                     .cast::<i32>()
@@ -237,13 +255,12 @@ unsafe extern "system" fn filter_deleted_items(event: *mut u8, items: *mut Items
         let notify: unsafe extern "system" fn(*mut u8, *mut Items) =
             transmute(base + profile.fire_deleted);
 
-        let session = event.sub(SESSION_DELETE_EVENT_FIELD);
         let mut read = (*items).begin;
         let mut write = read;
 
         while read != (*items).end {
             let item = read.read();
-            if !retain_message(base, profile, session, item) {
+            if !retain_message(base, profile, item, false) {
                 if write != read {
                     write.write(item);
                 }
@@ -260,13 +277,10 @@ unsafe extern "system" fn filter_deleted_items(event: *mut u8, items: *mut Items
     }
 }
 
-unsafe fn retain_message(base: usize, profile: &Profile, session: *mut u8, item: *mut u8) -> bool {
+unsafe fn retain_message(base: usize, profile: &Profile, item: *mut u8, timed_only: bool) -> bool {
     unsafe {
         let flags = item.add(FLAGS).cast::<u64>().read();
-        if flags & HISTORY_ENTRY == 0
-            || flags & EXCLUDED_FLAGS != 0
-            || item.add(TTL).cast::<u32>().read() != 0
-        {
+        if flags & HISTORY_ENTRY == 0 || flags & EXCLUDED_FLAGS != 0 {
             return false;
         }
 
@@ -279,19 +293,37 @@ unsafe fn retain_message(base: usize, profile: &Profile, session: *mut u8, item:
             return false;
         }
 
-        let media = item.add(MEDIA).cast::<*const u8>().read();
+        let media = item.add(MEDIA).cast::<*mut u8>().read();
+        let mut timed_media = false;
         if media.is_null() {
             if (*text).len == 0 {
                 return false;
             }
         } else {
             let vtable = media.cast::<usize>().read();
-            if (vtable != base + profile.media_photo_vtable
-                && vtable != base + profile.media_file_vtable)
-                || media.add(MEDIA_TTL).cast::<i64>().read() != 0
+            if vtable != base + profile.media_photo_vtable
+                && vtable != base + profile.media_file_vtable
             {
                 return false;
             }
+            let ttl = media.add(MEDIA_TTL).cast::<i64>().read();
+            if !(0..VIEW_ONCE_TTL).contains(&ttl) {
+                return false;
+            }
+            timed_media = ttl != 0;
+        }
+
+        if timed_only && !timed_media {
+            return false;
+        }
+
+        if item.add(TTL).cast::<i32>().read() != 0 {
+            let apply_ttl: unsafe extern "system" fn(*mut u8, i32) =
+                transmute(base + profile.apply_ttl);
+            apply_ttl(item, 0);
+        }
+        if timed_media {
+            stop_media_timer(base, profile, item);
         }
 
         let retained = RETAINED.get_or_init(Mutex::default);
@@ -299,10 +331,60 @@ unsafe fn retain_message(base: usize, profile: &Profile, session: *mut u8, item:
         if newly_retained {
             let notify: unsafe extern "system" fn(*mut u8, *mut u8) =
                 transmute(base + profile.notify_item);
+            let history = item.add(ITEM_HISTORY).cast::<*const u8>().read();
+            let session = history.add(HISTORY_OWNER).cast::<*mut u8>().read();
             notify(session, item);
         }
 
         true
+    }
+}
+
+unsafe extern "system" fn expire_chat_message(session: *mut u8, item: *mut u8) {
+    unsafe {
+        let &(base, profile) = ACTIVE.get().unwrap();
+        if !retain_message(base, profile, item, false) {
+            let destroy: unsafe extern "system" fn(*mut u8, *mut u8) =
+                transmute(base + profile.destroy_with_cache_cleanup);
+            destroy(session, item);
+        }
+    }
+}
+
+unsafe extern "system" fn expire_timed_media(item: *mut u8) {
+    unsafe {
+        let &(base, profile) = ACTIVE.get().unwrap();
+        if retain_message(base, profile, item, true) {
+            return;
+        }
+
+        let clear: unsafe extern "system" fn(*mut u8) =
+            transmute(ORIGINAL_CLEAR_MEDIA.load(Ordering::Acquire));
+        clear(item);
+    }
+}
+
+unsafe fn stop_media_timer(base: usize, profile: &Profile, item: *mut u8) {
+    unsafe {
+        let unarm: unsafe extern "system" fn(*mut u8) =
+            transmute(base + profile.unarm_media_destroy);
+        unarm(item);
+
+        // Mirror the client's RuntimeComposer lookup for HistoryServiceSelfDestruct.
+        let index: unsafe extern "system" fn() -> i32 =
+            transmute(base + profile.self_destruct_index);
+        let components = item.cast::<*mut u8>().read();
+        let metadata = components.cast::<*const u8>().read();
+        let offset = metadata
+            .add(0x18 + index() as usize * 8)
+            .cast::<i32>()
+            .read();
+        if offset >= 8 {
+            let destruct_at = components.add(offset as usize + 0xc);
+            if destruct_at.add(4).read() == 0 {
+                destruct_at.cast::<i32>().write(0);
+            }
+        }
     }
 }
 

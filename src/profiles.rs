@@ -8,13 +8,16 @@ pub(crate) struct Profile {
     pub fire_deleted: usize,
     pub notify_item: usize,
     pub bottom_info: usize,
-    pub drop_item: usize,
     pub original_text: usize,
     pub append_string: usize,
     pub append_utf16: usize,
+    pub apply_ttl: usize,
+    pub destroy_with_cache_cleanup: usize,
     pub media_file_vtable: usize,
     pub media_photo_vtable: usize,
-    pub hooks: [(usize, [u8; 5], usize); 7],
+    pub self_destruct_index: usize,
+    pub unarm_media_destroy: usize,
+    pub hooks: [(usize, [u8; 5], usize); 10],
 }
 
 pub(crate) const PROFILES: &[Profile] = include!("profiles_generated.rs");

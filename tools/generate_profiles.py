@@ -26,8 +26,15 @@ FUNCTIONS = {
     "message_resize": 0x23275B0,
     "layout_date": 0x2190B80,
     "apply_ttl": 0x24C3AF0,
+    "check_ttls": 0x1AC8A00,
+    "clear_media": 0x24C58B0,
+    "destroy_with_cache_cleanup": 0x1ACA4A0,
+    "expire_callback": 0x24BC3F0,
     "refresh_bottom_info": 0x21932C0,
+    "unarm_media_destroy": 0x24DC6A0,
 }
+
+SELF_DESTRUCT_INDEX = 0x24BBA10
 
 # Reference call sites, their enclosing functions, and their callees.
 HOOKS = (
@@ -37,16 +44,25 @@ HOOKS = (
     (0x231D430, "message_changed", "bottom_info", 1),
     (0x23276A5, "message_resize", "bottom_info", 1),
     (0x2191DB9, "layout_date", "append_string", 2),
+    (0x1AC8C43, "check_ttls", "fire_deleted", 0),
+    (0x24BC441, "expire_callback", "destroy_with_cache_cleanup", 4),
+)
+
+ENTRY_HOOKS = (
+    ("drop_item", bytes.fromhex("48895c2408"), 3),
+    ("clear_media", bytes.fromhex("48895c2410"), 5),
 )
 
 NATIVE_FUNCTIONS = (
     "fire_deleted",
     "notify_item",
     "bottom_info",
-    "drop_item",
     "original_text",
     "append_string",
     "append_utf16",
+    "apply_ttl",
+    "destroy_with_cache_cleanup",
+    "unarm_media_destroy",
 )
 
 BRANCH = re.compile(r"^(?:call|j[a-z]+)\s+(0x[0-9a-f]+)(?:\s|$)")
@@ -234,7 +250,7 @@ def media_vtable(image, name):
     return tables[0]
 
 
-def profile(image, patterns):
+def profile(image, patterns, component_pattern):
     resolved = {}
     errors = []
     for name, pattern in patterns.items():
@@ -254,6 +270,18 @@ def profile(image, patterns):
         raise ValueError("the two deletion calls must target the same matching notification function")
     resolved["fire_deleted"], = fire_targets
 
+    if call_target(image, resolved["clear_media"] + 0x5D) != resolved["unarm_media_destroy"]:
+        raise ValueError("clear_media: unexpected timer cleanup call")
+    history_owner = call_target(image, resolved["clear_media"] + 0x66)
+    if image.at(history_owner, 5) != bytes.fromhex("488b4110c3"):
+        raise ValueError("clear_media: unsupported History owner accessor")
+    component_index = call_target(image, resolved["unarm_media_destroy"] + 0x13)
+    size, fixed = component_pattern
+    if image.functions.get(component_index) != component_index + size or any(
+        image.at(component_index + offset, len(chunk)) != chunk for offset, chunk in fixed
+    ):
+        raise ValueError("unarm_media_destroy: unsupported self-destruct component index")
+
     data_accessor = call_target(image, resolved["bottom_info"] + 0x34)
     if image.at(data_accessor, 11) != bytes.fromhex("488b4140488902488bc2c3"):
         raise ValueError("bottom_info: unsupported HistoryItem accessor")
@@ -266,11 +294,11 @@ def profile(image, patterns):
             raise ValueError(f"{caller}: patch call does not target {callee}")
         hooks.append((site, original, slot))
 
-    destructor = resolved["drop_item"]
-    prologue = image.at(destructor, 5)
-    if prologue != b"\x48\x89\x5c\x24\x08":
-        raise ValueError("drop_item: unsupported prologue")
-    hooks.append((destructor, prologue, 3))
+    for name, prologue, slot in ENTRY_HOOKS:
+        address = resolved[name]
+        if image.at(address, len(prologue)) != prologue:
+            raise ValueError(f"{name}: unsupported prologue")
+        hooks.append((address, prologue, slot))
 
     return "\n".join([
         "    Profile {",
@@ -281,6 +309,7 @@ def profile(image, patterns):
         *(f"        {name}: {resolved[name]:#x}," for name in NATIVE_FUNCTIONS),
         f"        media_file_vtable: {media_vtable(image, 'MediaFile'):#x},",
         f"        media_photo_vtable: {media_vtable(image, 'MediaPhoto'):#x},",
+        f"        self_destruct_index: {component_index:#x},",
         "        hooks: [",
         *(f"            ({site:#x}, {rust_bytes(code)}, {slot})," for site, code, slot in hooks),
         "        ],",
@@ -304,14 +333,15 @@ def main():
             name: reference_pattern(reference, address, args.objdump)
             for name, address in FUNCTIONS.items()
         }
-        entries = [profile(reference, patterns)]
+        component_pattern = reference_pattern(reference, SELF_DESTRUCT_INDEX, args.objdump)
+        entries = [profile(reference, patterns, component_pattern)]
         hashes = {reference.sha}
 
         for path in args.candidates:
             try:
                 image = Image(path)
                 if image.sha not in hashes:
-                    entries.append(profile(image, patterns))
+                    entries.append(profile(image, patterns, component_pattern))
                     hashes.add(image.sha)
             except (KeyError, ValueError, struct.error) as error:
                 raise ValueError(f"{path}: {error}") from error

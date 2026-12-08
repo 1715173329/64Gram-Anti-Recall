@@ -1,9 +1,9 @@
 # 64Gram Anti-Recall
 
 64Gram Anti-Recall is a Rust plugin for the official 64Gram v1.2.15 Windows
-x64 portable build. It keeps incoming text messages and ordinary media
-that 64Gram has already loaded, and shows `deleted` next to their timestamps
-when a deletion update arrives. [Official 64Gram v1.2.15 release][64gram-release]
+x64 portable build. It keeps eligible incoming messages that 64Gram
+has already loaded and shows `deleted` next to their timestamps after
+deletion or expiration. [Official 64Gram v1.2.15 release][64gram-release]
 
 ## Run the plugin
 
@@ -23,11 +23,12 @@ The supported `64Gram.exe` has the following SHA-256.
 
 ## Message retention
 
-The plugin handles deletion updates for ordinary chats and channels. Retained
-messages are available during the current session. Supported media includes
-ordinary photos, videos, voice messages, and files. Opening or playing the
-original still depends on whether 64Gram has the full file or can fetch it
-after deletion. Expiring, view-once, and temporary messages follow the
+Retained messages are available during the current session. The plugin
+handles deletion updates for ordinary chats and channels, chat auto-delete
+for loaded text and supported media, and media with a finite self-destruct
+timer. Supported media includes photos, videos, voice messages, and files.
+Opening or playing the original depends on whether 64Gram has the media
+data or can still fetch it. View-once and temporary messages follow the
 client's usual deletion behavior.
 
 Deletion updates identify the message IDs without identifying who deleted
