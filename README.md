@@ -3,7 +3,8 @@
 64Gram Anti-Recall is a Rust plugin for the official 64Gram v1.2.15 Windows
 x64 portable build. It keeps eligible incoming messages that 64Gram
 has already loaded and shows `deleted` next to their timestamps after
-deletion or expiration. [Official 64Gram v1.2.15 release][64gram-release]
+deletion or expiration.
+[Official 64Gram v1.2.15 release](https://github.com/TDesktop-x64/tdesktop/releases/tag/v1.2.15)
 
 ## Run the plugin
 
@@ -75,4 +76,6 @@ reference and all matching candidates. If a candidate fails verification,
 the command reports that failure and preserves the existing profile table.
 The bundled table currently contains v1.2.15.
 
-[64gram-release]: https://github.com/TDesktop-x64/tdesktop/releases/tag/v1.2.15
+## Credits
+
+[SpriteOvO/Telegram-Anti-Revoke](https://github.com/SpriteOvO/Telegram-Anti-Revoke)
