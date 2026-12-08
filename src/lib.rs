@@ -33,6 +33,7 @@ const SESSION_DELETE_EVENT_FIELD: usize = 0x258;
 
 const FLAGS: usize = 0x28;
 const MEDIA: usize = 0x60;
+const MEDIA_TTL: usize = 0x20;
 const TEXT: usize = 0x30;
 const TTL: usize = 0xdc;
 
@@ -242,7 +243,7 @@ unsafe extern "system" fn filter_deleted_items(event: *mut u8, items: *mut Items
 
         while read != (*items).end {
             let item = read.read();
-            if !retain_text(base, profile, session, item) {
+            if !retain_message(base, profile, session, item) {
                 if write != read {
                     write.write(item);
                 }
@@ -259,13 +260,12 @@ unsafe extern "system" fn filter_deleted_items(event: *mut u8, items: *mut Items
     }
 }
 
-unsafe fn retain_text(base: usize, profile: &Profile, session: *mut u8, item: *mut u8) -> bool {
+unsafe fn retain_message(base: usize, profile: &Profile, session: *mut u8, item: *mut u8) -> bool {
     unsafe {
         let flags = item.add(FLAGS).cast::<u64>().read();
         if flags & HISTORY_ENTRY == 0
             || flags & EXCLUDED_FLAGS != 0
             || item.add(TTL).cast::<u32>().read() != 0
-            || !item.add(MEDIA).cast::<*const u8>().read().is_null()
         {
             return false;
         }
@@ -275,8 +275,23 @@ unsafe fn retain_text(base: usize, profile: &Profile, session: *mut u8, item: *m
         let text = original(item);
 
         // Service messages return the client's shared empty text.
-        if text != item.add(TEXT).cast() || (*text).len == 0 {
+        if text != item.add(TEXT).cast() {
             return false;
+        }
+
+        let media = item.add(MEDIA).cast::<*const u8>().read();
+        if media.is_null() {
+            if (*text).len == 0 {
+                return false;
+            }
+        } else {
+            let vtable = media.cast::<usize>().read();
+            if (vtable != base + profile.media_photo_vtable
+                && vtable != base + profile.media_file_vtable)
+                || media.add(MEDIA_TTL).cast::<i64>().read() != 0
+            {
+                return false;
+            }
         }
 
         let retained = RETAINED.get_or_init(Mutex::default);

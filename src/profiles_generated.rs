@@ -12,6 +12,8 @@
         original_text: 0x24ce6f0,
         append_string: 0x6eaa540,
         append_utf16: 0x6eaa610,
+        media_file_vtable: 0x7aa2a78,
+        media_photo_vtable: 0x7aa28d0,
         hooks: [
             (0x1ad74e9, [0xe8, 0x72, 0x0f, 0xc6, 0xfe], 0),
             (0x1ad7754, [0xe8, 0x07, 0x0d, 0xc6, 0xfe], 0),

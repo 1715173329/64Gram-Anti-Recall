@@ -12,6 +12,8 @@ pub(crate) struct Profile {
     pub original_text: usize,
     pub append_string: usize,
     pub append_utf16: usize,
+    pub media_file_vtable: usize,
+    pub media_photo_vtable: usize,
     pub hooks: [(usize, [u8; 5], usize); 7],
 }
 

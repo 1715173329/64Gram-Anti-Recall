@@ -202,6 +202,38 @@ def rust_bytes(data):
     return "[" + ", ".join(f"{byte:#04x}" for byte in data) + "]"
 
 
+def media_vtable(image, name):
+    # MSVC x64 RTTI connects the type descriptor to the primary vtable.
+    data_rva, data_offset, data_size = image.sections[b".data"]
+    type_name = f".?AV{name}@Data@@\0".encode("ascii")
+    name_offset = image.data.find(type_name, data_offset + 16, data_offset + data_size)
+    if name_offset < 0:
+        raise ValueError(f"{name}: missing RTTI type descriptor")
+    descriptor = data_rva + name_offset - data_offset - 16
+
+    rva, offset, size = image.sections[b".rdata"]
+    section = image.data[offset:offset + size]
+    tables = []
+    locator_prefix = struct.pack("<4I", 1, 0, 0, descriptor)
+    for match in re.finditer(re.escape(locator_prefix), section):
+        locator = rva + match.start()
+        if image.at(locator + 20, 4) != struct.pack("<I", locator):
+            continue
+        locator_va = struct.pack("<Q", image.image_base + locator)
+        for reference in re.finditer(re.escape(locator_va), section):
+            table = rva + reference.end()
+            getter, = struct.unpack("<Q", image.at(table + 0x168, 8))
+            target = getter - image.image_base
+            if image.text_rva <= target <= image.text_rva + len(image.text) - 5:
+                # Media::ttlSeconds() must return the i64 member at offset 0x20.
+                if image.at(target, 5) == bytes.fromhex("488b4120c3"):
+                    tables.append(table)
+
+    if len(tables) != 1:
+        raise ValueError(f"{name}: expected one vtable with the known TTL getter")
+    return tables[0]
+
+
 def profile(image, patterns):
     resolved = {}
     errors = []
@@ -247,6 +279,8 @@ def profile(image, patterns):
         f"        image_size: {image.image_size:#x},",
         f"        entry_byte: {image.at(image.entry, 1)[0]:#04x},",
         *(f"        {name}: {resolved[name]:#x}," for name in NATIVE_FUNCTIONS),
+        f"        media_file_vtable: {media_vtable(image, 'MediaFile'):#x},",
+        f"        media_photo_vtable: {media_vtable(image, 'MediaPhoto'):#x},",
         "        hooks: [",
         *(f"            ({site:#x}, {rust_bytes(code)}, {slot})," for site, code, slot in hooks),
         "        ],",
