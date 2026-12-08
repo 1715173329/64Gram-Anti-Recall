@@ -28,8 +28,12 @@ handles deletion updates for ordinary chats and channels, chat auto-delete
 for loaded text and supported media, and expiration of timed and view-once
 media. Supported media includes photos, videos, voice messages, and files.
 Opening or playing the original depends on whether 64Gram has the media
-data or can still fetch it. Temporary messages follow the client's usual
-deletion behavior.
+data or can still fetch it.
+
+When the server deletes an ephemeral version attached to an existing message,
+the plugin keeps that version in the same bubble for the current session.
+A later edit or a new ephemeral version can replace it and clear the
+`deleted` status. Standalone ephemeral messages expire as usual.
 
 Deletion updates identify the message IDs without identifying who deleted
 them, so administrator deletions and deletions from another device may also

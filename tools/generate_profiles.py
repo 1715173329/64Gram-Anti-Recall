@@ -32,6 +32,10 @@ FUNCTIONS = {
     "expire_callback": 0x24BC3F0,
     "refresh_bottom_info": 0x21932C0,
     "unarm_media_destroy": 0x24DC6A0,
+    "apply_content": 0x24BFCB0,
+    "delete_ephemeral": 0x183C4A0,
+    "revert_anchored": 0x183FAE0,
+    "unregister_ephemeral": 0x1842C90,
 }
 
 SELF_DESTRUCT_INDEX = 0x24BBA10
@@ -46,11 +50,13 @@ HOOKS = (
     (0x2191DB9, "layout_date", "append_string", 2),
     (0x1AC8C43, "check_ttls", "fire_deleted", 0),
     (0x24BC441, "expire_callback", "destroy_with_cache_cleanup", 4),
+    (0x183C603, "delete_ephemeral", "revert_anchored", 6),
 )
 
 ENTRY_HOOKS = (
     ("drop_item", bytes.fromhex("48895c2408"), 3),
     ("clear_media", bytes.fromhex("48895c2410"), 5),
+    ("apply_content", bytes.fromhex("48895c2410"), 7),
 )
 
 NATIVE_FUNCTIONS = (
@@ -63,6 +69,7 @@ NATIVE_FUNCTIONS = (
     "apply_ttl",
     "destroy_with_cache_cleanup",
     "unarm_media_destroy",
+    "unregister_ephemeral",
 )
 
 BRANCH = re.compile(r"^(?:call|j[a-z]+)\s+(0x[0-9a-f]+)(?:\s|$)")
@@ -285,6 +292,13 @@ def profile(image, patterns, component_pattern):
     data_accessor = call_target(image, resolved["bottom_info"] + 0x34)
     if image.at(data_accessor, 11) != bytes.fromhex("488b4140488902488bc2c3"):
         raise ValueError("bottom_info: unsupported HistoryItem accessor")
+
+    revert = resolved["revert_anchored"]
+    if (
+        call_target(image, revert + 0x19A) != resolved["unregister_ephemeral"]
+        or call_target(image, revert + 0x1AA) != resolved["apply_content"]
+    ):
+        raise ValueError("revert_anchored: unexpected unregister or restore call")
 
     hooks = []
     for reference_site, caller, callee, slot in HOOKS:

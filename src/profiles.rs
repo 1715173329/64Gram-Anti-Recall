@@ -17,7 +17,8 @@ pub(crate) struct Profile {
     pub media_photo_vtable: usize,
     pub self_destruct_index: usize,
     pub unarm_media_destroy: usize,
-    pub hooks: [(usize, [u8; 5], usize); 10],
+    pub unregister_ephemeral: usize,
+    pub hooks: [(usize, [u8; 5], usize); 12],
 }
 
 pub(crate) const PROFILES: &[Profile] = include!("profiles_generated.rs");

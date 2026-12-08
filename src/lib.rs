@@ -1,6 +1,6 @@
 #![cfg(all(windows, target_arch = "x86_64"))]
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::transmute;
 use std::ptr::{self, null};
@@ -48,9 +48,16 @@ const OUTGOING: u64 = 1 << 11;
 const EXCLUDED_FLAGS: u64 = OUTGOING | LOCAL | FAKE_HISTORY_ITEM | EPHEMERAL;
 
 static ACTIVE: OnceLock<(usize, &Profile)> = OnceLock::new();
+static ORIGINAL_APPLY_CONTENT: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_CLEAR_MEDIA: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_DROP: AtomicUsize = AtomicUsize::new(0);
-static RETAINED: OnceLock<Mutex<HashSet<usize>>> = OnceLock::new();
+static RETAINED: OnceLock<Mutex<HashMap<usize, RetainedKind>>> = OnceLock::new();
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RetainedKind {
+    Message,
+    AnchoredEphemeral,
+}
 
 #[repr(C)]
 struct Items {
@@ -159,12 +166,25 @@ unsafe fn install(base: *mut u8) -> bool {
             expire_media as *const () as usize,
         );
 
-        let original_drop = thunks.add(6 * SLOT_SIZE);
-        let original_clear_media = thunks.add(7 * SLOT_SIZE);
+        emit_jump(
+            thunks.add(6 * SLOT_SIZE),
+            &[],
+            retain_anchored_ephemeral as *const () as usize,
+        );
+        emit_jump(
+            thunks.add(7 * SLOT_SIZE),
+            &[],
+            apply_content as *const () as usize,
+        );
+
+        let original_drop = thunks.add(8 * SLOT_SIZE);
+        let original_clear_media = thunks.add(9 * SLOT_SIZE);
+        let original_apply_content = thunks.add(10 * SLOT_SIZE);
         for (rva, bytes, slot) in hooks {
             let trampoline = match slot {
                 3 => original_drop,
                 5 => original_clear_media,
+                7 => original_apply_content,
                 _ => continue,
             };
             emit_jump(trampoline, &bytes, base.add(rva + bytes.len()) as usize);
@@ -181,7 +201,7 @@ unsafe fn install(base: *mut u8) -> bool {
 
         // Change protection on every site before writing. Restore in reverse
         // order because several calls share a page.
-        let mut protections = [0; 10];
+        let mut protections = hooks.map(|_| 0);
         let mut writable = 0;
         for ((rva, bytes, _), old) in hooks.iter().zip(&mut protections) {
             if VirtualProtect(
@@ -199,6 +219,7 @@ unsafe fn install(base: *mut u8) -> bool {
         let mut installed = false;
         if writable == hooks.len() {
             ACTIVE.set((base as usize, profile)).ok().unwrap();
+            ORIGINAL_APPLY_CONTENT.store(original_apply_content as usize, Ordering::Release);
             ORIGINAL_CLEAR_MEDIA.store(original_clear_media as usize, Ordering::Release);
             ORIGINAL_DROP.store(original_drop as usize, Ordering::Release);
             for (rva, original, slot) in hooks {
@@ -206,7 +227,11 @@ unsafe fn install(base: *mut u8) -> bool {
                 let target = thunks.add(slot * SLOT_SIZE);
                 let displacement =
                     (target as isize - instruction.add(original.len()) as isize) as i32;
-                instruction.write(if matches!(slot, 3 | 5) { 0xe9 } else { 0xe8 });
+                instruction.write(if matches!(slot, 3 | 5 | 7) {
+                    0xe9
+                } else {
+                    0xe8
+                });
                 instruction
                     .add(1)
                     .cast::<i32>()
@@ -332,17 +357,50 @@ unsafe fn retain_message(
             stop_media_timer(base, profile, item);
         }
 
-        let retained = RETAINED.get_or_init(Mutex::default);
-        let newly_retained = retained.lock().unwrap().insert(item as usize);
-        if newly_retained {
+        mark_retained(base, profile, item, RetainedKind::Message);
+
+        true
+    }
+}
+
+unsafe fn mark_retained(base: usize, profile: &Profile, item: *mut u8, kind: RetainedKind) {
+    let retained = RETAINED.get_or_init(Mutex::default);
+    let previous = retained.lock().unwrap().insert(item as usize, kind);
+    if previous.is_none() {
+        unsafe {
             let notify: unsafe extern "system" fn(*mut u8, *mut u8) =
                 transmute(base + profile.notify_item);
             let history = item.add(ITEM_HISTORY).cast::<*const u8>().read();
             let session = history.add(HISTORY_OWNER).cast::<*mut u8>().read();
             notify(session, item);
         }
+    }
+}
 
-        true
+unsafe extern "system" fn retain_anchored_ephemeral(ephemeral: *mut u8, item: *mut u8) {
+    unsafe {
+        let &(base, profile) = ACTIVE.get().unwrap();
+        let unregister: unsafe extern "system" fn(*mut u8, *const u8) =
+            transmute(base + profile.unregister_ephemeral);
+
+        // Drop the old server ID while keeping the backup and private-message state.
+        unregister(ephemeral, item);
+        mark_retained(base, profile, item, RetainedKind::AnchoredEphemeral);
+    }
+}
+
+unsafe extern "system" fn apply_content(item: *mut u8, content: *mut c_void) {
+    if let Some(retained) = RETAINED.get() {
+        let mut retained = retained.lock().unwrap();
+        if retained.get(&(item as usize)) == Some(&RetainedKind::AnchoredEphemeral) {
+            retained.remove(&(item as usize));
+        }
+    }
+
+    unsafe {
+        let original: unsafe extern "system" fn(*mut u8, *mut c_void) =
+            transmute(ORIGINAL_APPLY_CONTENT.load(Ordering::Acquire));
+        original(item, content);
     }
 }
 
@@ -415,7 +473,7 @@ unsafe extern "system" fn bottom_info_data(output: *mut u8, message: *mut u8) ->
 
         if let Some(retained) = RETAINED.get() {
             let item = message.add(ELEMENT_ITEM).cast::<usize>().read();
-            if retained.lock().unwrap().contains(&item) {
+            if retained.lock().unwrap().contains_key(&item) {
                 *result.add(BOTTOM_INFO_DATA_FLAGS).cast::<u16>() |= DELETED;
             }
         }
