@@ -34,6 +34,8 @@ FUNCTIONS = {
     "unarm_media_destroy": 0x24DC6A0,
     "apply_content": 0x24BFCB0,
     "delete_ephemeral": 0x183C4A0,
+    "destroy_batch_with_cache_cleanup": 0x1ACAA90,
+    "prune_ephemeral": 0x183E920,
     "revert_anchored": 0x183FAE0,
     "unregister_ephemeral": 0x1842C90,
 }
@@ -51,6 +53,8 @@ HOOKS = (
     (0x1AC8C43, "check_ttls", "fire_deleted", 0),
     (0x24BC441, "expire_callback", "destroy_with_cache_cleanup", 4),
     (0x183C603, "delete_ephemeral", "revert_anchored", 6),
+    (0x183C65B, "delete_ephemeral", "destroy_batch_with_cache_cleanup", 8),
+    (0x183EA35, "prune_ephemeral", "destroy_batch_with_cache_cleanup", 8),
 )
 
 ENTRY_HOOKS = (
@@ -67,6 +71,7 @@ NATIVE_FUNCTIONS = (
     "append_string",
     "append_utf16",
     "apply_ttl",
+    "destroy_batch_with_cache_cleanup",
     "destroy_with_cache_cleanup",
     "unarm_media_destroy",
     "unregister_ephemeral",

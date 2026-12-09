@@ -34,7 +34,8 @@ data or can still fetch it.
 When the server deletes an ephemeral version attached to an existing message,
 the plugin keeps that version in the same bubble for the current session.
 A later edit or a new ephemeral version can replace it and clear the
-`deleted` status. Standalone ephemeral messages expire as usual.
+`deleted` status. Incoming standalone ephemeral messages are retained when
+the server deletes them or the client's periodic cleanup expires them.
 
 Deletion updates identify the message IDs without identifying who deleted
 them, so administrator deletions and deletions from another device may also

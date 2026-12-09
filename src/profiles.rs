@@ -12,13 +12,14 @@ pub(crate) struct Profile {
     pub append_string: usize,
     pub append_utf16: usize,
     pub apply_ttl: usize,
+    pub destroy_batch_with_cache_cleanup: usize,
     pub destroy_with_cache_cleanup: usize,
     pub media_file_vtable: usize,
     pub media_photo_vtable: usize,
     pub self_destruct_index: usize,
     pub unarm_media_destroy: usize,
     pub unregister_ephemeral: usize,
-    pub hooks: [(usize, [u8; 5], usize); 12],
+    pub hooks: [(usize, [u8; 5], usize); 14],
 }
 
 pub(crate) const PROFILES: &[Profile] = include!("profiles_generated.rs");

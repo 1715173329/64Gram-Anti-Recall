@@ -66,6 +66,26 @@ struct Items {
     _capacity: *mut *mut u8,
 }
 
+impl Items {
+    unsafe fn retain(&mut self, mut keep: impl FnMut(*mut u8) -> bool) {
+        unsafe {
+            let mut read = self.begin;
+            let mut write = read;
+            while read != self.end {
+                let item = read.read();
+                if keep(item) {
+                    if write != read {
+                        write.write(item);
+                    }
+                    write = write.add(1);
+                }
+                read = read.add(1);
+            }
+            self.end = write;
+        }
+    }
+}
+
 #[repr(C)]
 struct QString {
     _allocation: *mut c_void,
@@ -177,9 +197,16 @@ unsafe fn install(base: *mut u8) -> bool {
             apply_content as *const () as usize,
         );
 
-        let original_drop = thunks.add(8 * SLOT_SIZE);
-        let original_clear_media = thunks.add(9 * SLOT_SIZE);
-        let original_apply_content = thunks.add(10 * SLOT_SIZE);
+        // Both ephemeral cleanup callers keep EphemeralMessages* in r14.
+        emit_jump(
+            thunks.add(8 * SLOT_SIZE),
+            &[0x4d, 0x89, 0xf0],
+            filter_standalone_ephemeral as *const () as usize,
+        );
+
+        let original_drop = thunks.add(9 * SLOT_SIZE);
+        let original_clear_media = thunks.add(10 * SLOT_SIZE);
+        let original_apply_content = thunks.add(11 * SLOT_SIZE);
         for (rva, bytes, slot) in hooks {
             let trampoline = match slot {
                 3 => original_drop,
@@ -280,24 +307,41 @@ unsafe extern "system" fn filter_deleted_items(event: *mut u8, items: *mut Items
         let notify: unsafe extern "system" fn(*mut u8, *mut Items) =
             transmute(base + profile.fire_deleted);
 
-        let mut read = (*items).begin;
-        let mut write = read;
+        (*items).retain(|item| !retain_message(base, profile, item, false));
+        if (*items).begin != (*items).end {
+            notify(event, items);
+        }
+    }
+}
 
-        while read != (*items).end {
-            let item = read.read();
-            if !retain_message(base, profile, item, false) {
-                if write != read {
-                    write.write(item);
-                }
-                write = write.add(1);
+unsafe extern "system" fn filter_standalone_ephemeral(
+    session: *mut u8,
+    items: *mut Items,
+    ephemeral: *mut u8,
+) {
+    unsafe {
+        let &(base, profile) = ACTIVE.get().unwrap();
+        let unregister: unsafe extern "system" fn(*mut u8, *const u8) =
+            transmute(base + profile.unregister_ephemeral);
+        let destroy: unsafe extern "system" fn(*mut u8, *mut Items) =
+            transmute(base + profile.destroy_batch_with_cache_cleanup);
+
+        // The native callers have finished iterating their ephemeral indexes.
+        (*items).retain(|item| {
+            let flags = item.add(FLAGS).cast::<u64>().read();
+            if flags & (HISTORY_ENTRY | EPHEMERAL) != (HISTORY_ENTRY | EPHEMERAL)
+                || flags & (OUTGOING | FAKE_HISTORY_ITEM) != 0
+            {
+                return true;
             }
 
-            read = read.add(1);
-        }
+            unregister(ephemeral, item);
+            mark_retained(base, profile, item, RetainedKind::Message);
+            false
+        });
 
-        (*items).end = write;
-        if (*items).begin != write {
-            notify(event, items);
+        if (*items).begin != (*items).end {
+            destroy(session, items);
         }
     }
 }
