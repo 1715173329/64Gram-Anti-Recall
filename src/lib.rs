@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::mem::transmute;
+use std::mem::{MaybeUninit, transmute};
 use std::ptr::{self, null};
 use std::slice;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -164,11 +164,11 @@ unsafe fn install(base: *mut u8) -> bool {
             bottom_info_data as *const () as usize,
         );
 
-        // In layoutDateText r13 is BottomInfo*. Forward it as the third argument.
+        // In layoutDateText r13 is BottomInfo*. Forward it as the fourth argument.
         emit_jump(
             thunks.add(2 * SLOT_SIZE),
-            &[0x4d, 0x89, 0xe8],
-            append_date_status as *const () as usize,
+            &[0x4d, 0x89, 0xe9],
+            prepend_date_status as *const () as usize,
         );
         emit_jump(
             thunks.add(3 * SLOT_SIZE),
@@ -526,27 +526,44 @@ unsafe extern "system" fn bottom_info_data(output: *mut u8, message: *mut u8) ->
     }
 }
 
-unsafe extern "system" fn append_date_status(
-    text: *mut QString,
-    date: *const QString,
+unsafe extern "system" fn prepend_date_status(
+    output: *mut QString,
+    author_separator: *const QString,
+    date: *mut QString,
     bottom_info: *const u8,
 ) -> *mut QString {
     unsafe {
         let &(base, profile) = ACTIVE.get().unwrap();
-        let append: unsafe extern "system" fn(*mut QString, *const QString) -> *mut QString =
-            transmute(base + profile.append_string);
-        let result = append(text, date);
 
         if bottom_info.add(BOTTOM_INFO_FLAGS).cast::<u16>().read() & DELETED != 0 {
-            let append_utf16: unsafe extern "system" fn(
+            let from_utf16: unsafe extern "system" fn(
                 *mut QString,
                 *const u16,
                 isize,
-            ) -> *mut QString = transmute(base + profile.append_utf16);
-            let status = b" deleted".map(u16::from);
-            append_utf16(result, status.as_ptr(), status.len() as isize);
+            ) -> *mut QString = transmute(base + profile.string_from_utf16);
+            let append: unsafe extern "system" fn(*mut QString, *const QString) -> *mut QString =
+                transmute(base + profile.append_string);
+            let drop_string: unsafe extern "system" fn(*mut QString) =
+                transmute(base + profile.drop_string);
+
+            // Prefix the already formatted date before the client measures the author and date.
+            let status = b"deleted ".map(u16::from);
+            let mut full_date = MaybeUninit::<QString>::uninit();
+            from_utf16(
+                full_date.as_mut_ptr(),
+                status.as_ptr(),
+                status.len() as isize,
+            );
+            append(full_date.as_mut_ptr(), date);
+            let mut previous = date.replace(full_date.assume_init());
+            drop_string(&mut previous);
         }
 
-        result
+        let join: unsafe extern "system" fn(
+            *mut QString,
+            *const QString,
+            *const QString,
+        ) -> *mut QString = transmute(base + profile.join_strings);
+        join(output, author_separator, date)
     }
 }
