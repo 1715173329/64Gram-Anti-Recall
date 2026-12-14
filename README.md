@@ -1,10 +1,9 @@
 # 64Gram Anti-Recall
 
-64Gram Anti-Recall is a Rust plugin for the official 64Gram v1.2.15 Windows
-x64 portable build. It keeps eligible incoming messages that 64Gram
+64Gram Anti-Recall is a Rust plugin for official 64Gram Windows x64 portable
+builds. It keeps eligible incoming messages that 64Gram
 has already loaded and shows `deleted` next to their timestamps after
 deletion or expiration.
-[Official 64Gram v1.2.15 release](https://github.com/TDesktop-x64/tdesktop/releases/tag/v1.2.15)
 
 ## Run the plugin
 
@@ -16,11 +15,10 @@ The launcher checks the SHA-256 of `64Gram.exe` and loads the plugin before
 the client starts. If the build is unsupported or the plugin fails to load,
 the launcher reports the issue and tries to start 64Gram directly.
 
-The supported `64Gram.exe` has the following SHA-256.
-
-```text
-4b89e7aa26646192291564c563a644ff8556d1a50916056f455f0bea0b6f555d
-```
+| Supported release                                                        | SHA-256 of `64Gram.exe`                                            |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| [v1.2.15](https://github.com/TDesktop-x64/tdesktop/releases/tag/v1.2.15) | `4b89e7aa26646192291564c563a644ff8556d1a50916056f455f0bea0b6f555d` |
+| [v1.2.16](https://github.com/TDesktop-x64/tdesktop/releases/tag/v1.2.16) | `8ad17940c0947db5ec2dbdcde563dbe86c71b5965d01351a3e56fbe5df16e59c` |
 
 ## Message retention
 
@@ -56,13 +54,14 @@ Both artifacts are written to `target/x86_64-pc-windows-gnu/release/`.
 
 ## Generate compatibility profiles
 
-The profile generator requires Python 3, `x86_64-w64-mingw32-objdump`, the
-official v1.2.15 Windows x64 portable executable, and the official x64
-executables you want to check.
+The profile generator requires Python 3, `x86_64-w64-mingw32-objdump`, and
+one of the supported portable executables as its first input.
 
-It uses the v1.2.15 executable as a reference. It allows call targets and
-global data references to move while checking instruction patterns, field
-offsets, and key call relationships. It works without PDB files.
+Supported executables use their own reviewed instruction patterns. The
+generator checks other executables against the first input's patterns. It
+allows call targets and global data references to move while checking
+instruction patterns, field offsets, and key call relationships. It works
+without PDB files.
 
 ```sh
 python3 tools/generate_profiles.py \
@@ -75,7 +74,6 @@ python3 tools/generate_profiles.py \
 Pass multiple candidate executables to generate a table containing the
 reference and all matching candidates. If a candidate fails verification,
 the command reports that failure and preserves the existing profile table.
-The bundled table currently contains v1.2.15.
 
 ## Credits
 

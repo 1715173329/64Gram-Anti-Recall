@@ -8,55 +8,60 @@ import struct
 import subprocess
 from pathlib import Path
 
-REFERENCE_SHA = "4b89e7aa26646192291564c563a644ff8556d1a50916056f455f0bea0b6f555d"
+# Reference columns are v1.2.15 and v1.2.16, in this order.
+REFERENCE_SHAS = (
+    "4b89e7aa26646192291564c563a644ff8556d1a50916056f455f0bea0b6f555d",
+    "8ad17940c0947db5ec2dbdcde563dbe86c71b5965d01351a3e56fbe5df16e59c",
+)
 
-# Each RVA identifies a previously reviewed function in the reference only.
+# Each RVA identifies a previously reviewed function in that reference.
 FUNCTIONS = {
-    "fire_deleted": 0x738460,
-    "notify_item": 0x1AD3660,
-    "bottom_info": 0x218F2D0,
-    "drop_item": 0x2484F90,
-    "original_text": 0x24CE6F0,
-    "append_string": 0x6EAA540,
-    "drop_string": 0x726A80,
-    "join_strings": 0xD38480,
-    "string_from_utf16": 0x6EA8F30,
-    "channel_delete": 0x1AD7140,
-    "ordinary_delete": 0x1AD75E0,
-    "message_constructor": 0x2306DB0,
-    "message_changed": 0x231D400,
-    "message_resize": 0x23275B0,
-    "layout_date": 0x2190B80,
-    "apply_ttl": 0x24C3AF0,
-    "check_ttls": 0x1AC8A00,
-    "clear_media": 0x24C58B0,
-    "destroy_with_cache_cleanup": 0x1ACA4A0,
-    "expire_callback": 0x24BC3F0,
-    "refresh_bottom_info": 0x21932C0,
-    "unarm_media_destroy": 0x24DC6A0,
-    "apply_content": 0x24BFCB0,
-    "delete_ephemeral": 0x183C4A0,
-    "destroy_batch_with_cache_cleanup": 0x1ACAA90,
-    "prune_ephemeral": 0x183E920,
-    "revert_anchored": 0x183FAE0,
-    "unregister_ephemeral": 0x1842C90,
+    "fire_deleted": (0x738460, 0x730480),
+    "notify_item": (0x1AD3660, 0x1B521A0),
+    "bottom_info": (0x218F2D0, 0x2256840),
+    "drop_item": (0x2484F90, 0x255CED0),
+    "original_text": (0x24CE6F0, 0x25A6C50),
+    "append_string": (0x6EAA540, 0x7002B60),
+    "drop_string": (0x726A80, 0x728A10),
+    "join_strings": (0xD38480, 0xD5DE20),
+    "string_from_utf16": (0x6EA8F30, 0x7000FA0),
+    "channel_delete": (0x1AD7140, 0x1B55AB0),
+    "ordinary_delete": (0x1AD75E0, 0x1B55F80),
+    "message_constructor": (0x2306DB0, 0x23DD8C0),
+    "message_changed": (0x231D400, 0x23F4180),
+    "message_resize": (0x23275B0, 0x23FEB10),
+    "layout_date": (0x2190B80, 0x22580F0),
+    "apply_ttl": (0x24C3AF0, 0x259C1B0),
+    "check_ttls": (0x1AC8A00, 0x1B474C0),
+    "clear_media": (0x24C58B0, 0x259DF70),
+    "destroy_with_cache_cleanup": (0x1ACA4A0, 0x1B48F60),
+    "expire_callback": (0x24BC3F0, 0x2594A90),
+    "refresh_bottom_info": (0x21932C0, 0x225AB10),
+    "unarm_media_destroy": (0x24DC6A0, 0x25B4F00),
+    "apply_content": (0x24BFCB0, 0x2598380),
+    "delete_ephemeral": (0x183C4A0, 0x18B34E0),
+    "destroy_batch_with_cache_cleanup": (0x1ACAA90, 0x1B49550),
+    "prune_ephemeral": (0x183E920, 0x18B5970),
+    "revert_anchored": (0x183FAE0, 0x18B6B30),
+    "unregister_ephemeral": (0x1842C90, 0x18B9CB0),
 }
 
-SELF_DESTRUCT_INDEX = 0x24BBA10
+SELF_DESTRUCT_INDEX = (0x24BBA10, 0x25940B0)
+CLEAR_MEDIA_UNARM_OFFSET = (0x5D, 0x49)
 
 # Reference call sites, their enclosing functions, and their callees.
 HOOKS = (
-    (0x1AD74E9, "channel_delete", "fire_deleted", 0),
-    (0x1AD7754, "ordinary_delete", "fire_deleted", 0),
-    (0x2306F19, "message_constructor", "bottom_info", 1),
-    (0x231D430, "message_changed", "bottom_info", 1),
-    (0x23276A5, "message_resize", "bottom_info", 1),
-    (0x21915D9, "layout_date", "join_strings", 2),
-    (0x1AC8C43, "check_ttls", "fire_deleted", 0),
-    (0x24BC441, "expire_callback", "destroy_with_cache_cleanup", 4),
-    (0x183C603, "delete_ephemeral", "revert_anchored", 6),
-    (0x183C65B, "delete_ephemeral", "destroy_batch_with_cache_cleanup", 8),
-    (0x183EA35, "prune_ephemeral", "destroy_batch_with_cache_cleanup", 8),
+    ((0x1AD74E9, 0x1B55E8F), "channel_delete", "fire_deleted", 0),
+    ((0x1AD7754, 0x1B560F7), "ordinary_delete", "fire_deleted", 0),
+    ((0x2306F19, 0x23DDA29), "message_constructor", "bottom_info", 1),
+    ((0x231D430, 0x23F41B0), "message_changed", "bottom_info", 1),
+    ((0x23276A5, 0x23FEC05), "message_resize", "bottom_info", 1),
+    ((0x21915D9, 0x2258B4F), "layout_date", "join_strings", 2),
+    ((0x1AC8C43, 0x1B47703), "check_ttls", "fire_deleted", 0),
+    ((0x24BC441, 0x2594AE1), "expire_callback", "destroy_with_cache_cleanup", 4),
+    ((0x183C603, 0x18B3636), "delete_ephemeral", "revert_anchored", 6),
+    ((0x183C65B, 0x18B3698), "delete_ephemeral", "destroy_batch_with_cache_cleanup", 8),
+    ((0x183EA35, 0x18B5A85), "prune_ephemeral", "destroy_batch_with_cache_cleanup", 8),
 )
 
 ENTRY_HOOKS = (
@@ -266,7 +271,16 @@ def media_vtable(image, name):
     return tables[0]
 
 
-def profile(image, patterns, component_pattern):
+def reference_patterns(image, column, objdump):
+    patterns = {
+        name: reference_pattern(image, addresses[column], objdump)
+        for name, addresses in FUNCTIONS.items()
+    }
+    component_pattern = reference_pattern(image, SELF_DESTRUCT_INDEX[column], objdump)
+    return patterns, component_pattern
+
+
+def profile(image, column, patterns, component_pattern):
     resolved = {}
     errors = []
     for name, pattern in patterns.items():
@@ -277,21 +291,30 @@ def profile(image, patterns, component_pattern):
     if errors:
         raise ValueError("\n  ".join(errors))
 
+    hooks = [
+        (resolved[caller] + sites[column] - FUNCTIONS[caller][column], caller, callee, slot)
+        for sites, caller, callee, slot in HOOKS
+    ]
     fire_targets = {
-        call_target(image, resolved[caller] + site - FUNCTIONS[caller])
-        for site, caller, callee, _ in HOOKS
+        call_target(image, site)
+        for site, _, callee, _ in hooks
         if callee == "fire_deleted"
     }
     if len(fire_targets) != 1 or not fire_targets.issubset(resolved["fire_deleted"]):
-        raise ValueError("the two deletion calls must target the same matching notification function")
+        raise ValueError("deletion calls must target the same matching notification function")
     resolved["fire_deleted"], = fire_targets
 
-    if call_target(image, resolved["clear_media"] + 0x5D) != resolved["unarm_media_destroy"]:
+    unarm = resolved["unarm_media_destroy"]
+    if call_target(image, resolved["clear_media"] + CLEAR_MEDIA_UNARM_OFFSET[column]) != unarm:
         raise ValueError("clear_media: unexpected timer cleanup call")
-    history_owner = call_target(image, resolved["clear_media"] + 0x66)
-    if image.at(history_owner, 5) != bytes.fromhex("488b4110c3"):
-        raise ValueError("clear_media: unsupported History owner accessor")
-    component_index = call_target(image, resolved["unarm_media_destroy"] + 0x13)
+    # unarmMediaDestroy passes HistoryItem::_history to History::owner().
+    history_owner = call_target(image, unarm + 0x43)
+    if (
+        image.at(unarm + 0x3F, 4) != bytes.fromhex("488b4f10")
+        or image.at(history_owner, 5) != bytes.fromhex("488b4110c3")
+    ):
+        raise ValueError("unarm_media_destroy: unsupported History or owner accessor")
+    component_index = call_target(image, unarm + 0x13)
     size, fixed = component_pattern
     if image.functions.get(component_index) != component_index + size or any(
         image.at(component_index + offset, len(chunk)) != chunk for offset, chunk in fixed
@@ -309,19 +332,18 @@ def profile(image, patterns, component_pattern):
     ):
         raise ValueError("revert_anchored: unexpected unregister or restore call")
 
-    hooks = []
-    for reference_site, caller, callee, slot in HOOKS:
-        site = resolved[caller] + reference_site - FUNCTIONS[caller]
+    patches = []
+    for site, caller, callee, slot in hooks:
         original = image.at(site, 5)
         if call_target(image, site) != resolved[callee]:
             raise ValueError(f"{caller}: patch call does not target {callee}")
-        hooks.append((site, original, slot))
+        patches.append((site, original, slot))
 
     for name, prologue, slot in ENTRY_HOOKS:
         address = resolved[name]
         if image.at(address, len(prologue)) != prologue:
             raise ValueError(f"{name}: unsupported prologue")
-        hooks.append((address, prologue, slot))
+        patches.append((address, prologue, slot))
 
     return "\n".join([
         "    Profile {",
@@ -334,7 +356,7 @@ def profile(image, patterns, component_pattern):
         f"        media_photo_vtable: {media_vtable(image, 'MediaPhoto'):#x},",
         f"        self_destruct_index: {component_index:#x},",
         "        hooks: [",
-        *(f"            ({site:#x}, {rust_bytes(code)}, {slot})," for site, code, slot in hooks),
+        *(f"            ({site:#x}, {rust_bytes(code)}, {slot})," for site, code, slot in patches),
         "        ],",
         "    },",
     ])
@@ -343,29 +365,32 @@ def profile(image, patterns, component_pattern):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--objdump", default="x86_64-w64-mingw32-objdump")
-    parser.add_argument("reference", type=Path, help="official v1.2.15 Windows x64 portable EXE")
+    parser.add_argument("reference", type=Path, help="official v1.2.15 or v1.2.16 Windows x64 portable EXE")
     parser.add_argument("candidates", nargs="*", type=Path, help="additional official Windows x64 EXEs")
     args = parser.parse_args()
 
     try:
         reference = Image(args.reference)
-        if reference.sha != REFERENCE_SHA:
-            raise ValueError("reference EXE does not match the official v1.2.15 hash")
+        if reference.sha not in REFERENCE_SHAS:
+            raise ValueError("reference EXE does not match a supported SHA-256")
 
-        patterns = {
-            name: reference_pattern(reference, address, args.objdump)
-            for name, address in FUNCTIONS.items()
-        }
-        component_pattern = reference_pattern(reference, SELF_DESTRUCT_INDEX, args.objdump)
-        entries = [profile(reference, patterns, component_pattern)]
+        column = REFERENCE_SHAS.index(reference.sha)
+        patterns = reference_patterns(reference, column, args.objdump)
+        entries = [profile(reference, column, *patterns)]
         hashes = {reference.sha}
 
         for path in args.candidates:
             try:
                 image = Image(path)
-                if image.sha not in hashes:
-                    entries.append(profile(image, patterns, component_pattern))
-                    hashes.add(image.sha)
+                if image.sha in hashes:
+                    continue
+                if image.sha in REFERENCE_SHAS:
+                    candidate_column = REFERENCE_SHAS.index(image.sha)
+                    candidate_patterns = reference_patterns(image, candidate_column, args.objdump)
+                    entries.append(profile(image, candidate_column, *candidate_patterns))
+                else:
+                    entries.append(profile(image, column, *patterns))
+                hashes.add(image.sha)
             except (KeyError, ValueError, struct.error) as error:
                 raise ValueError(f"{path}: {error}") from error
     except (OSError, KeyError, ValueError, struct.error, subprocess.CalledProcessError) as error:
