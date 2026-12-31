@@ -21,7 +21,8 @@ pub(crate) struct Profile {
     pub self_destruct_index: usize,
     pub unarm_media_destroy: usize,
     pub unregister_ephemeral: usize,
-    pub hooks: [(usize, [u8; 5], usize); 14],
+    pub bottom_info_member: Option<usize>,
+    pub hooks: &'static [(usize, [u8; 5], usize)],
 }
 
 pub(crate) const PROFILES: &[Profile] = include!("profiles_generated.rs");

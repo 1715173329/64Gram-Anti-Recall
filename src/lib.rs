@@ -26,7 +26,7 @@ const BOTTOM_INFO_DATA_FLAGS: usize = 0x70;
 const BOTTOM_INFO_FLAGS: usize = 0x90;
 const ELEMENT_ITEM: usize = 0x40;
 
-// Bit 15 is unused in this build's BottomInfo::Data::Flag.
+// Bit 15 is unused in the older BottomInfo::Data::Flag layout.
 const DELETED: u16 = 0x8000;
 
 const HISTORY_OWNER: usize = 0x10;
@@ -164,10 +164,15 @@ unsafe fn install(base: *mut u8) -> bool {
             bottom_info_data as *const () as usize,
         );
 
-        // In layoutDateText r13 is BottomInfo*. Forward it as the fourth argument.
+        // Forward BottomInfo* as the fourth argument (r13 or rsi).
+        let bottom_info_argument = if profile.bottom_info_member.is_some() {
+            [0x49, 0x89, 0xf1]
+        } else {
+            [0x4d, 0x89, 0xe9]
+        };
         emit_jump(
             thunks.add(2 * SLOT_SIZE),
-            &[0x4d, 0x89, 0xe9],
+            &bottom_info_argument,
             prepend_date_status as *const () as usize,
         );
         emit_jump(
@@ -207,7 +212,7 @@ unsafe fn install(base: *mut u8) -> bool {
         let original_drop = thunks.add(9 * SLOT_SIZE);
         let original_clear_media = thunks.add(10 * SLOT_SIZE);
         let original_apply_content = thunks.add(11 * SLOT_SIZE);
-        for (rva, bytes, slot) in hooks {
+        for &(rva, bytes, slot) in hooks {
             let trampoline = match slot {
                 3 => original_drop,
                 5 => original_clear_media,
@@ -228,7 +233,7 @@ unsafe fn install(base: *mut u8) -> bool {
 
         // Change protection on every site before writing. Restore in reverse
         // order because several calls share a page.
-        let mut protections = hooks.map(|_| 0);
+        let mut protections = vec![0; hooks.len()];
         let mut writable = 0;
         for ((rva, bytes, _), old) in hooks.iter().zip(&mut protections) {
             if VirtualProtect(
@@ -249,7 +254,7 @@ unsafe fn install(base: *mut u8) -> bool {
             ORIGINAL_APPLY_CONTENT.store(original_apply_content as usize, Ordering::Release);
             ORIGINAL_CLEAR_MEDIA.store(original_clear_media as usize, Ordering::Release);
             ORIGINAL_DROP.store(original_drop as usize, Ordering::Release);
-            for (rva, original, slot) in hooks {
+            for &(rva, original, slot) in hooks {
                 let instruction = base.add(rva);
                 let target = thunks.add(slot * SLOT_SIZE);
                 let displacement =
@@ -267,7 +272,7 @@ unsafe fn install(base: *mut u8) -> bool {
 
             installed = FlushInstructionCache(process, null(), 0) != 0;
             if !installed {
-                for (rva, bytes, _) in hooks {
+                for &(rva, bytes, _) in hooks {
                     ptr::copy_nonoverlapping(bytes.as_ptr(), base.add(rva), bytes.len());
                 }
                 FlushInstructionCache(process, null(), 0);
@@ -515,15 +520,19 @@ unsafe extern "system" fn bottom_info_data(output: *mut u8, message: *mut u8) ->
             transmute(base + profile.bottom_info);
         let result = original(output, message);
 
-        if let Some(retained) = RETAINED.get() {
-            let item = message.add(ELEMENT_ITEM).cast::<usize>().read();
-            if retained.lock().unwrap().contains_key(&item) {
-                *result.add(BOTTOM_INFO_DATA_FLAGS).cast::<u16>() |= DELETED;
-            }
+        if is_retained_message(message) {
+            *result.add(BOTTOM_INFO_DATA_FLAGS).cast::<u16>() |= DELETED;
         }
 
         result
     }
+}
+
+unsafe fn is_retained_message(message: *const u8) -> bool {
+    RETAINED.get().is_some_and(|retained| {
+        let item = unsafe { message.add(ELEMENT_ITEM).cast::<usize>().read() };
+        retained.lock().unwrap().contains_key(&item)
+    })
 }
 
 unsafe extern "system" fn prepend_date_status(
@@ -535,7 +544,12 @@ unsafe extern "system" fn prepend_date_status(
     unsafe {
         let &(base, profile) = ACTIVE.get().unwrap();
 
-        if bottom_info.add(BOTTOM_INFO_FLAGS).cast::<u16>().read() & DELETED != 0 {
+        let deleted = if let Some(offset) = profile.bottom_info_member {
+            is_retained_message(bottom_info.sub(offset))
+        } else {
+            bottom_info.add(BOTTOM_INFO_FLAGS).cast::<u16>().read() & DELETED != 0
+        };
+        if deleted {
             let from_utf16: unsafe extern "system" fn(
                 *mut QString,
                 *const u16,

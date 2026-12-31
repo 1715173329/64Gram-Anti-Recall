@@ -20,6 +20,7 @@ the launcher reports the issue and tries to start 64Gram directly.
 | [v1.2.15](https://github.com/TDesktop-x64/tdesktop/releases/tag/v1.2.15) | `4b89e7aa26646192291564c563a644ff8556d1a50916056f455f0bea0b6f555d` |
 | [v1.2.16](https://github.com/TDesktop-x64/tdesktop/releases/tag/v1.2.16) | `8ad17940c0947db5ec2dbdcde563dbe86c71b5965d01351a3e56fbe5df16e59c` |
 | [v1.2.17](https://github.com/TDesktop-x64/tdesktop/releases/tag/v1.2.17) | `012c2aed26a69c2a856fd1a0e1022c4cc0f8888c3f5559bf2bd4ec0aa3f81a9d` |
+| [v1.2.18](https://github.com/TDesktop-x64/tdesktop/releases/tag/v1.2.18) | `ce13a1b9e81935474590eadfb16939409bee314c8fbe962024346ac8052e2008` |
 
 ## Message retention
 
@@ -68,7 +69,8 @@ without PDB files.
 python3 tools/generate_profiles.py \
     /path/to/v1.2.15/64Gram.exe \
     /path/to/v1.2.16/64Gram.exe \
-    /path/to/v1.2.17/64Gram.exe > profiles.rs.tmp &&
+    /path/to/v1.2.17/64Gram.exe \
+    /path/to/v1.2.18/64Gram.exe > profiles.rs.tmp &&
     mv profiles.rs.tmp src/profiles_generated.rs &&
     cargo build --locked --release --target x86_64-pc-windows-gnu
 ```
@@ -76,6 +78,17 @@ python3 tools/generate_profiles.py \
 Pass multiple candidate executables to generate a table containing the
 reference and all matching candidates. If a candidate fails verification,
 the command reports that failure and preserves the existing profile table.
+
+When a release changes the compiled functions, use `--suggest` to find
+function RVAs for disassembly. The report ranks candidates using possible
+calls to or from exact matches and unchanged instruction bytes. Review
+the calling convention, field offsets, and patch sites before adding a
+reference. This mode prints a report only.
+
+```sh
+python3 tools/generate_profiles.py --suggest \
+    /path/to/v1.2.18/64Gram.exe /path/to/new/64Gram.exe
+```
 
 ## Credits
 

@@ -6,63 +6,69 @@ import hashlib
 import re
 import struct
 import subprocess
+from bisect import bisect_right
+from collections import Counter
 from pathlib import Path
 
-# Reference columns are v1.2.15, v1.2.16, and v1.2.17, in this order.
+# Reference columns are v1.2.15 through v1.2.18, in this order.
 REFERENCE_SHAS = (
     "4b89e7aa26646192291564c563a644ff8556d1a50916056f455f0bea0b6f555d",
     "8ad17940c0947db5ec2dbdcde563dbe86c71b5965d01351a3e56fbe5df16e59c",
     "012c2aed26a69c2a856fd1a0e1022c4cc0f8888c3f5559bf2bd4ec0aa3f81a9d",
+    "ce13a1b9e81935474590eadfb16939409bee314c8fbe962024346ac8052e2008",
 )
 
 # Each RVA identifies a previously reviewed function in that reference.
 FUNCTIONS = {
-    "fire_deleted": (0x738460, 0x730480, 0x7621F0),
-    "notify_item": (0x1AD3660, 0x1B521A0, 0x1B956C0),
-    "bottom_info": (0x218F2D0, 0x2256840, 0x22B0F70),
-    "drop_item": (0x2484F90, 0x255CED0, 0x25BFC90),
-    "original_text": (0x24CE6F0, 0x25A6C50, 0x26099C0),
-    "append_string": (0x6EAA540, 0x7002B60, 0x70851E0),
-    "drop_string": (0x726A80, 0x728A10, 0x75A720),
-    "join_strings": (0xD38480, 0xD5DE20, 0xD95FD0),
-    "string_from_utf16": (0x6EA8F30, 0x7000FA0, 0x7083620),
-    "channel_delete": (0x1AD7140, 0x1B55AB0, 0x1B99010),
-    "ordinary_delete": (0x1AD75E0, 0x1B55F80, 0x1B994E0),
-    "message_constructor": (0x2306DB0, 0x23DD8C0, 0x243E050),
-    "message_changed": (0x231D400, 0x23F4180, 0x24549C0),
-    "message_resize": (0x23275B0, 0x23FEB10, 0x245F610),
-    "layout_date": (0x2190B80, 0x22580F0, 0x22B27F0),
-    "apply_ttl": (0x24C3AF0, 0x259C1B0, 0x25FEF10),
-    "check_ttls": (0x1AC8A00, 0x1B474C0, 0x1B8A9A0),
-    "clear_media": (0x24C58B0, 0x259DF70, 0x2600CE0),
-    "destroy_with_cache_cleanup": (0x1ACA4A0, 0x1B48F60, 0x1B8C440),
-    "expire_callback": (0x24BC3F0, 0x2594A90, 0x25F77C0),
-    "refresh_bottom_info": (0x21932C0, 0x225AB10, 0x22B5210),
-    "unarm_media_destroy": (0x24DC6A0, 0x25B4F00, 0x2617C50),
-    "apply_content": (0x24BFCB0, 0x2598380, 0x25FB0B0),
-    "delete_ephemeral": (0x183C4A0, 0x18B34E0, 0x18F3FE0),
-    "destroy_batch_with_cache_cleanup": (0x1ACAA90, 0x1B49550, 0x1B8CA30),
-    "prune_ephemeral": (0x183E920, 0x18B5970, 0x18F6430),
-    "revert_anchored": (0x183FAE0, 0x18B6B30, 0x18F7640),
-    "unregister_ephemeral": (0x1842C90, 0x18B9CB0, 0x18FAA30),
+    "fire_deleted": (0x738460, 0x730480, 0x7621F0, 0x768BB0),
+    "notify_item": (0x1AD3660, 0x1B521A0, 0x1B956C0, 0x1C5EBA0),
+    "bottom_info": (0x218F2D0, 0x2256840, 0x22B0F70, 0x23C3770),
+    "drop_item": (0x2484F90, 0x255CED0, 0x25BFC90, 0x26F6BB0),
+    "original_text": (0x24CE6F0, 0x25A6C50, 0x26099C0, 0x2740B80),
+    "append_string": (0x6EAA540, 0x7002B60, 0x70851E0, 0x7287930),
+    "drop_string": (0x726A80, 0x728A10, 0x75A720, 0x75DA30),
+    "join_strings": (0xD38480, 0xD5DE20, 0xD95FD0, 0xDC09D0),
+    "string_from_utf16": (0x6EA8F30, 0x7000FA0, 0x7083620, 0x7285D70),
+    "channel_delete": (0x1AD7140, 0x1B55AB0, 0x1B99010, 0x1C624F0),
+    "ordinary_delete": (0x1AD75E0, 0x1B55F80, 0x1B994E0, 0x1C629C0),
+    "message_constructor": (0x2306DB0, 0x23DD8C0, 0x243E050, 0x2561C60),
+    "message_changed": (0x231D400, 0x23F4180, 0x24549C0, 0x2589EE0),
+    "message_resize": (0x23275B0, 0x23FEB10, 0x245F610, 0x2582D70),
+    "layout_date": (0x2190B80, 0x22580F0, 0x22B27F0, 0x23C5EA0),
+    "apply_ttl": (0x24C3AF0, 0x259C1B0, 0x25FEF10, 0x2736040),
+    "check_ttls": (0x1AC8A00, 0x1B474C0, 0x1B8A9A0, 0x1C53B80),
+    "clear_media": (0x24C58B0, 0x259DF70, 0x2600CE0, 0x2737E60),
+    "destroy_with_cache_cleanup": (0x1ACA4A0, 0x1B48F60, 0x1B8C440, 0x1C557F0),
+    "expire_callback": (0x24BC3F0, 0x2594A90, 0x25F77C0, 0x272E6B0),
+    "refresh_bottom_info": (0x21932C0, 0x225AB10, 0x22B5210, 0x23C81C0),
+    "unarm_media_destroy": (0x24DC6A0, 0x25B4F00, 0x2617C50, 0x274F790),
+    "apply_content": (0x24BFCB0, 0x2598380, 0x25FB0B0, 0x2732020),
+    "delete_ephemeral": (0x183C4A0, 0x18B34E0, 0x18F3FE0, 0x19AE040),
+    "destroy_batch_with_cache_cleanup": (0x1ACAA90, 0x1B49550, 0x1B8CA30, 0x1C55DE0),
+    "prune_ephemeral": (0x183E920, 0x18B5970, 0x18F6430, 0x19B0830),
+    "revert_anchored": (0x183FAE0, 0x18B6B30, 0x18F7640, 0x19B1A40),
+    "unregister_ephemeral": (0x1842C90, 0x18B9CB0, 0x18FAA30, 0x19B4DF0),
 }
 
-SELF_DESTRUCT_INDEX = (0x24BBA10, 0x25940B0, 0x25F6DE0)
-CLEAR_MEDIA_UNARM_OFFSET = (0x5D, 0x49, 0x49)
+SELF_DESTRUCT_INDEX = (0x24BBA10, 0x25940B0, 0x25F6DE0, 0x272DCD0)
+CLEAR_MEDIA_UNARM_OFFSET = (0x5D, 0x49, 0x49, 0x49)
+BOTTOM_INFO_ACCESSOR_OFFSET = (0x34, 0x34, 0x34, 0x2D)
+BOTTOM_INFO_MEMBER_OFFSET = (None, None, None, 0x1E8)
+REVERT_CALL_OFFSETS = ((0x19A, 0x1AA), (0x19A, 0x1AA), (0x19A, 0x1AA), (0x157, 0x164))
 
 # Reference call sites, their enclosing functions, and their callees.
 HOOKS = (
-    ((0x1AD74E9, 0x1B55E8F, 0x1B993EF), "channel_delete", "fire_deleted", 0),
-    ((0x1AD7754, 0x1B560F7, 0x1B99657), "ordinary_delete", "fire_deleted", 0),
-    ((0x2306F19, 0x23DDA29, 0x243E1C0), "message_constructor", "bottom_info", 1),
-    ((0x231D430, 0x23F41B0, 0x24549F0), "message_changed", "bottom_info", 1),
-    ((0x23276A5, 0x23FEC05, 0x245F705), "message_resize", "bottom_info", 1),
-    ((0x21915D9, 0x2258B4F, 0x22B321F), "layout_date", "join_strings", 2),
-    ((0x1AC8C43, 0x1B47703, 0x1B8ABE3), "check_ttls", "fire_deleted", 0),
-    ((0x24BC441, 0x2594AE1, 0x25F7811), "expire_callback", "destroy_with_cache_cleanup", 4),
-    ((0x183C603, 0x18B3636, 0x18F4136), "delete_ephemeral", "revert_anchored", 6),
-    ((0x183C65B, 0x18B3698, 0x18F4198), "delete_ephemeral", "destroy_batch_with_cache_cleanup", 8),
-    ((0x183EA35, 0x18B5A85, 0x18F6545), "prune_ephemeral", "destroy_batch_with_cache_cleanup", 8),
+    ((0x1AD74E9, 0x1B55E8F, 0x1B993EF, 0x1C628CF), "channel_delete", "fire_deleted", 0),
+    ((0x1AD7754, 0x1B560F7, 0x1B99657, 0x1C62B37), "ordinary_delete", "fire_deleted", 0),
+    ((0x2306F19, 0x23DDA29, 0x243E1C0, 0x2561DD5), "message_constructor", "bottom_info", 1),
+    ((0x231D430, 0x23F41B0, 0x24549F0, 0x2589F25), "message_changed", "bottom_info", 1),
+    ((0x23276A5, 0x23FEC05, 0x245F705, 0x2582E62), "message_resize", "bottom_info", 1),
+    ((0x21915D9, 0x2258B4F, 0x22B321F, 0x23C6057), "layout_date", "join_strings", 2),
+    ((0x1AC8C43, 0x1B47703, 0x1B8ABE3, 0x1C53DC3), "check_ttls", "fire_deleted", 0),
+    ((0x24BC441, 0x2594AE1, 0x25F7811, 0x272E701), "expire_callback", "destroy_with_cache_cleanup", 4),
+    ((0x183C603, 0x18B3636, 0x18F4136, 0x19AE196), "delete_ephemeral", "revert_anchored", 6),
+    ((0x183C65B, 0x18B3698, 0x18F4198, 0x19AE1F8), "delete_ephemeral", "destroy_batch_with_cache_cleanup", 8),
+    ((0x183EA35, 0x18B5A85, 0x18F6545, 0x19B0945), "prune_ephemeral", "destroy_batch_with_cache_cleanup", 8),
 )
 
 ENTRY_HOOKS = (
@@ -145,7 +151,7 @@ class Image:
 
 def reference_pattern(image, address, objdump):
     # Mask only address displacements. Registers, member offsets, immediates and
-    # internal branch distances stay pinned, including the layout call's r13.
+    # internal branch distances stay pinned, including the date hook's registers.
     code = image.function_bytes(address)
     start = image.image_base + address
     stop = start + len(code)
@@ -236,6 +242,88 @@ def call_target(image, site):
     return site + 5 + struct.unpack_from("<i", original, 1)[0]
 
 
+def suggest(image, patterns):
+    """Report possible function locations for disassembly and review."""
+    resolved = {}
+    for name, pattern in patterns.items():
+        try:
+            match = resolve(image, name, pattern)
+        except ValueError:
+            continue
+        if match:
+            resolved[name] = match if isinstance(match, list) else [match]
+
+    starts = sorted(image.functions)
+    call_hints = {name: set() for name in patterns if name not in resolved}
+    relationships = {(caller, callee) for _, caller, callee, _ in HOOKS}
+    relationships.update({
+        ("clear_media", "unarm_media_destroy"),
+        ("revert_anchored", "unregister_ephemeral"),
+        ("revert_anchored", "apply_content"),
+        ("message_changed", "refresh_bottom_info"),
+        ("message_resize", "refresh_bottom_info"),
+    })
+    callers = {}
+    callees = {}
+    for caller, callee in sorted(relationships):
+        if caller in call_hints:
+            for target in resolved.get(callee, ()):
+                callees.setdefault(target, set()).add(caller)
+        if callee in call_hints:
+            for start in resolved.get(caller, ()):
+                callers.setdefault(start, set()).add(callee)
+
+    if callers or callees:
+        direct_call = re.compile(b"\xe8")
+        for match in direct_call.finditer(image.text, 0, len(image.text) - 4):
+            position = match.start()
+            site = image.text_rva + position
+            target = site + 5 + struct.unpack_from("<i", image.text, position + 1)[0]
+            if not callers and target not in callees:
+                continue
+            index = bisect_right(starts, site) - 1
+            if index < 0 or site + 5 > image.functions[starts[index]]:
+                continue
+            start = starts[index]
+            for name in callees.get(target, ()):
+                call_hints[name].add(start)
+            if target in image.functions:
+                for name in callers.get(start, ()):
+                    call_hints[name].add(target)
+
+    print(f"{image.path} ({image.sha})")
+    for name, (_, fixed) in patterns.items():
+        if name in resolved:
+            addresses = ", ".join(f"{address:#x}" for address in resolved[name])
+            print(f"  {name}: exact {addresses}")
+            continue
+
+        # Count distinct unchanged byte fragments within PE function boundaries.
+        fragments = {chunk[:16] for _, chunk in fixed if len(chunk) >= 16}
+        scores = Counter()
+        for fragment in sorted(fragments):
+            matched = set()
+            position = image.text.find(fragment)
+            while position >= 0:
+                site = image.text_rva + position
+                index = bisect_right(starts, site) - 1
+                if index >= 0 and site + len(fragment) <= image.functions[starts[index]]:
+                    matched.add(starts[index])
+                position = image.text.find(fragment, position + 1)
+            scores.update(matched)
+
+        hints = call_hints[name]
+        ranked = sorted(
+            scores.keys() | hints,
+            key=lambda rva: (rva not in hints, -scores[rva], rva),
+        )
+        candidates = ", ".join(
+            f"{rva:#x} ({scores[rva]} fragments{', possible call' if rva in hints else ''})"
+            for rva in ranked[:5]
+        )
+        print(f"  {name}: {candidates or 'no candidates'}")
+
+
 def rust_bytes(data):
     return "[" + ", ".join(f"{byte:#04x}" for byte in data) + "]"
 
@@ -322,22 +410,34 @@ def profile(image, column, patterns, component_pattern):
     ):
         raise ValueError("unarm_media_destroy: unsupported self-destruct component index")
 
-    data_accessor = call_target(image, resolved["bottom_info"] + 0x34)
+    data_accessor = call_target(image, resolved["bottom_info"] + BOTTOM_INFO_ACCESSOR_OFFSET[column])
     if image.at(data_accessor, 11) != bytes.fromhex("488b4140488902488bc2c3"):
         raise ValueError("bottom_info: unsupported HistoryItem accessor")
 
     revert = resolved["revert_anchored"]
+    unregister_offset, apply_offset = REVERT_CALL_OFFSETS[column]
     if (
-        call_target(image, revert + 0x19A) != resolved["unregister_ephemeral"]
-        or call_target(image, revert + 0x1AA) != resolved["apply_content"]
+        call_target(image, revert + unregister_offset) != resolved["unregister_ephemeral"]
+        or call_target(image, revert + apply_offset) != resolved["apply_content"]
     ):
         raise ValueError("revert_anchored: unexpected unregister or restore call")
 
+    member_offset = BOTTOM_INFO_MEMBER_OFFSET[column]
     patches = []
     for site, caller, callee, slot in hooks:
         original = image.at(site, 5)
         if call_target(image, site) != resolved[callee]:
             raise ValueError(f"{caller}: patch call does not target {callee}")
+        if member_offset is not None and callee == "bottom_info":
+            # Confirm the Message member addressed by the constructor and both updates.
+            lea_site, opcode = (
+                (site + 0x24, b"\x49\x8d\x8f")
+                if caller == "message_constructor"
+                else (site + 0xC, b"\x48\x8d\x8e")
+            )
+            if image.at(lea_site, 7) != opcode + struct.pack("<I", member_offset):
+                raise ValueError(f"{caller}: unsupported BottomInfo member")
+            continue
         patches.append((site, original, slot))
 
     for name, prologue, slot in ENTRY_HOOKS:
@@ -346,6 +446,7 @@ def profile(image, column, patterns, component_pattern):
             raise ValueError(f"{name}: unsupported prologue")
         patches.append((address, prologue, slot))
 
+    rust_member = "None" if member_offset is None else f"Some({member_offset:#x})"
     return "\n".join([
         "    Profile {",
         f'        sha256: "{image.sha}",',
@@ -356,7 +457,8 @@ def profile(image, column, patterns, component_pattern):
         f"        media_file_vtable: {media_vtable(image, 'MediaFile'):#x},",
         f"        media_photo_vtable: {media_vtable(image, 'MediaPhoto'):#x},",
         f"        self_destruct_index: {component_index:#x},",
-        "        hooks: [",
+        f"        bottom_info_member: {rust_member},",
+        "        hooks: &[",
         *(f"            ({site:#x}, {rust_bytes(code)}, {slot})," for site, code, slot in patches),
         "        ],",
         "    },",
@@ -366,9 +468,12 @@ def profile(image, column, patterns, component_pattern):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--objdump", default="x86_64-w64-mingw32-objdump")
+    parser.add_argument("--suggest", action="store_true", help="report candidate RVAs for manual review")
     parser.add_argument("reference", type=Path, help="supported 64Gram Windows x64 portable EXE")
     parser.add_argument("candidates", nargs="*", type=Path, help="additional official Windows x64 EXEs")
     args = parser.parse_args()
+    if args.suggest and not args.candidates:
+        parser.error("--suggest requires a candidate executable")
 
     try:
         reference = Image(args.reference)
@@ -377,6 +482,10 @@ def main():
 
         column = REFERENCE_SHAS.index(reference.sha)
         patterns = reference_patterns(reference, column, args.objdump)
+        if args.suggest:
+            for path in args.candidates:
+                suggest(Image(path), patterns[0])
+            return
         entries = [profile(reference, column, *patterns)]
         hashes = {reference.sha}
 
