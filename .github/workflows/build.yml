@@ -1,0 +1,62 @@
+name: Build
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    name: Windows x64 (MSVC)
+    runs-on: windows-latest
+    env:
+      TARGET: x86_64-pc-windows-msvc
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install "stable-$env:TARGET" --profile minimal
+
+      - name: Build snapshot
+        if: github.ref_type != 'tag'
+        run: cargo "+stable-$env:TARGET" build --locked --release --target $env:TARGET
+
+      - name: Build release
+        if: github.ref_type == 'tag'
+        env:
+          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: 'true'
+          CARGO_PROFILE_RELEASE_STRIP: 'true'
+        run: cargo "+stable-$env:TARGET" build --locked --release --target $env:TARGET
+
+      - name: Upload Windows binaries
+        if: github.event_name != 'push' || github.ref_type != 'tag' || github.event.deleted
+        uses: actions/upload-artifact@v7
+        with:
+          name: 64gram-anti-recall-windows-x64-${{ github.ref_type == 'tag' && github.ref_name || format('snapshot-{0}', github.sha) }}
+          path: |
+            target/${{ env.TARGET }}/release/Anti-Revoke-Launcher.exe
+            target/${{ env.TARGET }}/release/anti_revoke.dll
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $outputDir = "target/$env:TARGET/release"
+          $binaries = @(
+            "$outputDir/Anti-Revoke-Launcher.exe"
+            "$outputDir/anti_revoke.dll"
+          )
+          $archive = "64gram-anti-recall-windows-x64-$env:GITHUB_REF_NAME.zip"
+          Compress-Archive -LiteralPath $binaries -DestinationPath $archive
+          gh release create --repo "$env:GITHUB_REPOSITORY" --verify-tag --generate-notes -- "$env:GITHUB_REF_NAME" $archive

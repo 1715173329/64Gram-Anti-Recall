@@ -5,9 +5,14 @@ builds. It keeps eligible incoming messages that 64Gram
 has already loaded and shows `deleted` next to their timestamps after
 deletion or expiration.
 
+## Download
+
+- Download the Windows x64 ZIP from [GitHub Releases](https://github.com/1715173329/64Gram-Anti-Recall/releases).
+- For a snapshot, open a successful [Build run](https://github.com/1715173329/64Gram-Anti-Recall/actions/workflows/build.yml) and download its artifact.
+
 ## Run the plugin
 
-1. Place `Anti-Revoke-Launcher.exe` and `anti_revoke.dll` next to `64Gram.exe`.
+1. Extract `Anti-Revoke-Launcher.exe` and `anti_revoke.dll` next to `64Gram.exe`.
 2. Exit 64Gram completely, including its system tray instance.
 3. Open `Anti-Revoke-Launcher.exe`.
 
